@@ -1,39 +1,43 @@
 # ============================================================
-# CloudVault Backend - Multi-stage Docker Build
+# CloudVault Backend - Multi-stage Docker Build (Standalone)
 # ============================================================
 
 # --- Stage 1: Build ---
-FROM eclipse-temurin:21-jdk AS build
+FROM eclipse-temurin:21-jdk-jammy AS build
 
 WORKDIR /build
 
-# Copy Maven wrapper and pom first (layer cache)
-COPY .mvn/ .mvn/
-COPY mvnw mvnw
+# Install Maven
+RUN apt-get update && apt-get install -y maven && rm -rf /var/lib/apt/lists/*
+
+# Copy POM and pre-fetch dependencies (layer cache)
 COPY pom.xml pom.xml
+RUN mvn dependency:go-offline -B || true
 
-# Copy source
-COPY src/ src/
-
-# Build (requires network — for Docker build only)
-RUN chmod +x mvnw && ./mvnw package -DskipTests -q
+# Copy source and package
+COPY src src
+RUN mvn clean package -DskipTests -B
 
 # --- Stage 2: Runtime ---
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:21-jre-jammy
 
 WORKDIR /app
 
-# Create data directory for local storage fallback
+# Create storage directory for local storage fallback
 RUN mkdir -p /app/data/files
 
-# Copy the fat JAR (spring-boot repackaged)
+# Copy the built JAR from build stage
 COPY --from=build /build/target/cloudvault-backend-*.jar app.jar
 
-# Non-root user for security
-RUN addgroup --system cloudvault && adduser --system --ingroup cloudvault cloudvault
+# Security: Non-root user
+RUN addgroup --system cloudvault && adduser --system --ingroup cloudvault cloudvault \
+    && chown -R cloudvault:cloudvault /app
 USER cloudvault
 
 EXPOSE 8080
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
+  CMD curl -f http://localhost:8080/actuator/health || exit 1
 
 ENTRYPOINT ["java", \
   "-Djava.security.egd=file:/dev/./urandom", \

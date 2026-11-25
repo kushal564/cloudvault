@@ -43,11 +43,11 @@ services:
       retries: 5
 
   # ============================================================
-  # CloudVault Backend (Spring Boot)
+  # CloudVault Backend (Spring Boot 3.5 + Java 21)
   # ============================================================
   backend:
     build:
-      context: ./backend
+      context: .
       dockerfile: Dockerfile
     container_name: cloudvault-backend
     restart: unless-stopped
@@ -63,7 +63,7 @@ services:
       DB_NAME: cloudvault
       SPRING_DATASOURCE_USERNAME: cloudvault
       SPRING_DATASOURCE_PASSWORD: cloudvault_secret
-      JWT_SECRET: ${JWT_SECRET:-change_me_to_a_64_char_hex_string_for_production_use_only}
+      JWT_SECRET: ${JWT_SECRET:-404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
       JWT_ACCESS_EXPIRATION_MS: 900000
       JWT_REFRESH_EXPIRATION_MS: 604800000
       STORAGE_PROVIDER: s3
@@ -87,23 +87,6 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
-
-  # ============================================================
-  # CloudVault Frontend (React + Nginx)
-  # ============================================================
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-    container_name: cloudvault-frontend
-    restart: unless-stopped
-    depends_on:
-      backend:
-        condition: service_healthy
-    ports:
-      - "3000:80"
-    environment:
-      VITE_API_BASE_URL: http://localhost:8080/api/v1
 
 volumes:
   postgres_data:
