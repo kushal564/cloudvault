@@ -1,0 +1,76 @@
+# ============================================================
+# CloudVault .gitignore
+# ============================================================
+
+# Environment variables and secrets
+.env
+.env.*
+.env.local
+.env.development
+.env.test
+.env.production
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Java / Maven build artifacts
+**/target/
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+pom.xml.next
+release.properties
+dependency-reduced-pom.xml
+buildNumber.properties
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.jar
+
+# Local file storage and database files
+**/storage-data/
+storage-data/
+**/data/
+data/
+*.db
+*.sqlite
+
+# Logs
+*.log
+logs/
+**/logs/
+
+# Frontend backups / Node (preserved)
+frontend-backup/
+**/node_modules/
+**/dist/
+
+# IDE and Editor files
+.idea/
+.vscode/
+*.iml
+*.iws
+*.ipr
+.classpath
+.project
+.settings/
+*.sublime-project
+*.sublime-workspace
+
+# Operating System files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Archives and binaries
+*.zip
+*.tar
+*.gz
+*.rar
+*.7z
+*.jar
+*.war
+*.ear
