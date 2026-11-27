@@ -27,12 +27,20 @@ public interface StorageQuotaRepository extends JpaRepository<StorageQuota, UUID
     int atomicReserveQuota(@Param("tenantId") UUID tenantId, @Param("bytes") long bytes);
 
     @Modifying
-    @Query("UPDATE StorageQuota sq SET sq.reservedStorageBytes = CASE WHEN sq.reservedStorageBytes >= :bytes THEN sq.reservedStorageBytes - :bytes ELSE 0 END, " +
-           "sq.usedStorageBytes = sq.usedStorageBytes + :bytes, " +
+    @Query("UPDATE StorageQuota sq SET sq.reservedStorageBytes = CASE WHEN sq.reservedStorageBytes >= :reservedBytes THEN sq.reservedStorageBytes - :reservedBytes ELSE 0 END, " +
+           "sq.usedStorageBytes = sq.usedStorageBytes + :committedBytes, " +
            "sq.totalFiles = sq.totalFiles + 1, " +
            "sq.totalUploads = sq.totalUploads + 1 " +
            "WHERE sq.tenant.id = :tenantId")
-    int atomicCommitQuota(@Param("tenantId") UUID tenantId, @Param("bytes") long bytes);
+    int atomicCommitQuota(@Param("tenantId") UUID tenantId,
+                          @Param("reservedBytes") long reservedBytes,
+                          @Param("committedBytes") long committedBytes);
+
+    @Modifying
+    @Query("UPDATE StorageQuota sq SET sq.usedStorageBytes = sq.usedStorageBytes + :bytes, " +
+           "sq.totalFiles = sq.totalFiles + 1 " +
+           "WHERE sq.tenant.id = :tenantId")
+    int atomicRestoreUsedStorage(@Param("tenantId") UUID tenantId, @Param("bytes") long bytes);
 
     @Modifying
     @Query("UPDATE StorageQuota sq SET sq.reservedStorageBytes = CASE WHEN sq.reservedStorageBytes >= :bytes THEN sq.reservedStorageBytes - :bytes ELSE 0 END " +

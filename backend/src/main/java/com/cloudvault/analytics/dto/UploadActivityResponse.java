@@ -13,6 +13,7 @@ import java.util.List;
 @AllArgsConstructor
 public class UploadActivityResponse {
     private String period; // "7_days" or "30_days"
+    private String timezone; // Resolved IANA reporting timezone
     private List<DailyUploadData> data;
 
     @Data
@@ -23,5 +24,6 @@ public class UploadActivityResponse {
         private String date; // "YYYY-MM-DD"
         private long uploadCount;
         private long uploadedBytes;
+        private long deleteCount;
     }
 }

@@ -80,7 +80,8 @@ public class AuthService {
                 user.getId(), user.getEmail(), tenant.getId());
 
         UserDto userDto = UserDto.from(user, Role.ADMIN, tenant.getId(), tenant.getName());
-        TenantDto tenantDto = TenantDto.from(tenant);
+        TenantDto tenantDto = java.util.Optional.ofNullable(tenantService.toTenantDto(tenant))
+                .orElseGet(() -> TenantDto.from(tenant));
 
         return AuthResponse.builder()
                 .accessToken(accessToken)
@@ -119,7 +120,8 @@ public class AuthService {
                 user.getId(), user.getEmail(), tenant.getId());
 
         UserDto userDto = UserDto.from(user, role, tenant.getId(), tenant.getName());
-        TenantDto tenantDto = TenantDto.from(tenant);
+        TenantDto tenantDto = java.util.Optional.ofNullable(tenantService.toTenantDto(tenant))
+                .orElseGet(() -> TenantDto.from(tenant));
 
         log.info("Logged in user: {} for tenant: {}", user.getEmail(), tenant.getName());
 
@@ -164,7 +166,8 @@ public class AuthService {
                 .accessToken(newAccessToken)
                 .refreshToken(newRefreshToken)
                 .user(UserDto.from(user, role, tenant.getId(), tenant.getName()))
-                .tenant(TenantDto.from(tenant))
+                .tenant(java.util.Optional.ofNullable(tenantService.toTenantDto(tenant))
+                        .orElseGet(() -> TenantDto.from(tenant)))
                 .build();
     }
 }

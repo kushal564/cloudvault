@@ -27,6 +27,7 @@ public class StorageAnalyticsResponse {
         private String date;
         private long uploads;
         private long bytesUploaded;
+        private long deletes;
     }
 
     @Data

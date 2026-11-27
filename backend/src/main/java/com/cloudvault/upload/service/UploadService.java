@@ -1,5 +1,6 @@
 package com.cloudvault.upload.service;
 
+import com.cloudvault.analytics.service.StorageActivityService;
 import com.cloudvault.audit.service.AuditService;
 import com.cloudvault.common.exception.ApiException;
 import com.cloudvault.common.exception.DuplicateFileException;
@@ -47,8 +48,8 @@ import java.util.*;
 @Slf4j
 public class UploadService {
 
-    private static final long MULTIPART_THRESHOLD = 5L * 1024 * 1024; // 5 MB
-    private static final long DEFAULT_PART_SIZE = 5L * 1024 * 1024;    // 5 MB
+    private static final long MULTIPART_THRESHOLD = 100L * 1024 * 1024; // 100 MB (Direct S3 Single PUT for files up to 100MB)
+    private static final long DEFAULT_PART_SIZE = 5L * 1024 * 1024;     // 5 MB per part for larger multipart uploads
 
     private final UploadSessionRepository sessionRepository;
     private final UploadPartRepository partRepository;
@@ -62,6 +63,7 @@ public class UploadService {
     private final ApplicationEventPublisher eventPublisher;
     private final WebhookService webhookService;
     private final AuditService auditService;
+    private final StorageActivityService storageActivityService;
 
     @Transactional
     public InitiateUploadResponse initiateUpload(UUID tenantId, UUID userId, InitiateUploadRequest request) {
@@ -288,24 +290,48 @@ public class UploadService {
         }
 
         // 2. Verify physical object existence in storage before committing
-        try {
-            StorageObjectMetadata metadata = storageService.getObjectMetadata(session.getObjectKey());
-            if (metadata == null) {
-                throw new ApiException("Uploaded object not found in storage at key: " + session.getObjectKey());
+        StorageObjectMetadata metadata = null;
+        int maxRetries = 3;
+        for (int attempt = 1; attempt <= maxRetries; attempt++) {
+            try {
+                metadata = storageService.getObjectMetadata(session.getObjectKey());
+                if (metadata != null) {
+                    break;
+                }
+            } catch (Exception e) {
+                if (attempt == maxRetries) {
+                    log.error("Storage object verification failed after {} attempts for key '{}': {}",
+                            attempt, session.getObjectKey(), e.getMessage());
+                    quotaService.releaseQuota(tenantId, session.getFileSize());
+                    session.setStatus(UploadStatus.FAILED);
+                    sessionRepository.save(session);
+                    file.setFileStatus(FileStatus.FAILED);
+                    fileRepository.save(file);
+                    throw new ApiException("Uploaded object could not be verified in storage: " + e.getMessage());
+                }
+                try {
+                    Thread.sleep(300L * attempt); // Progressive backoff for S3 read-after-write eventual consistency
+                } catch (InterruptedException ignored) {}
             }
-            if (metadata.getContentLength() > 0 && Math.abs(metadata.getContentLength() - session.getFileSize()) > 0) {
-                log.info("Updating actual uploaded file size from storage: {} (expected {})",
-                        metadata.getContentLength(), session.getFileSize());
-                file.setFileSize(metadata.getContentLength());
-            }
-        } catch (ApiException e) {
-            throw e;
-        } catch (Exception e) {
-            log.warn("Storage metadata check encountered error (continuing if eventual consistency): {}", e.getMessage());
         }
 
-        // 3. Commit storage quota
-        quotaService.commitQuota(tenantId, session.getFileSize());
+        if (metadata == null) {
+            quotaService.releaseQuota(tenantId, session.getFileSize());
+            session.setStatus(UploadStatus.FAILED);
+            sessionRepository.save(session);
+            file.setFileStatus(FileStatus.FAILED);
+            fileRepository.save(file);
+            throw new ApiException("Uploaded object not found in storage at key: " + session.getObjectKey());
+        }
+
+        if (metadata.getContentLength() > 0 && Math.abs(metadata.getContentLength() - session.getFileSize()) > 0) {
+            log.info("Updating actual uploaded file size from storage: {} (expected {})",
+                    metadata.getContentLength(), session.getFileSize());
+            file.setFileSize(metadata.getContentLength());
+        }
+
+        // 3. Commit storage quota (releasing initiated reserve, committing verified storage size)
+        quotaService.commitQuota(tenantId, session.getFileSize(), file.getFileSize());
 
         // 4. Update File metadata & checksum
         file.setFileStatus(FileStatus.COMPLETED);
@@ -317,6 +343,9 @@ public class UploadService {
         // 5. Update session
         session.setStatus(UploadStatus.COMPLETED);
         sessionRepository.save(session);
+
+        // 5b. Record persistent upload telemetry event for daily analytics
+        storageActivityService.recordUpload(session.getTenant(), file.getId(), file.getFileSize(), Instant.now());
 
         // 6. Create initial FileVersion (version 1)
         FileVersion initialVersion = FileVersion.builder()

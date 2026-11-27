@@ -2,6 +2,7 @@ package com.cloudvault.quota.service;
 
 import com.cloudvault.common.exception.QuotaExceededException;
 import com.cloudvault.common.exception.ResourceNotFoundException;
+import com.cloudvault.file.entity.FileStatus;
 import com.cloudvault.file.repository.FileRepository;
 import com.cloudvault.quota.dto.StorageUsageResponse;
 import com.cloudvault.quota.entity.StorageQuota;
@@ -14,6 +15,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -39,26 +43,38 @@ public class QuotaService {
         return quotaRepository.save(quota);
     }
 
+    /**
+     * Authoritative floating-point usage percentage computation.
+     * Ensures non-zero storage usage never truncates to 0.0 and safely handles zero quota.
+     */
+    public double calculateUsagePercentage(long usedBytes, long maxBytes) {
+        if (maxBytes <= 0L || usedBytes <= 0L) {
+            return 0.0;
+        }
+        BigDecimal pct = BigDecimal.valueOf(usedBytes)
+                .multiply(BigDecimal.valueOf(100))
+                .divide(BigDecimal.valueOf(maxBytes), 6, RoundingMode.HALF_UP);
+        double value = pct.doubleValue();
+        if (value <= 0.0) {
+            return 0.0001;
+        }
+        if (value < 1.0) {
+            return Math.max(0.0001, pct.setScale(4, RoundingMode.HALF_UP).doubleValue());
+        }
+        return pct.setScale(2, RoundingMode.HALF_UP).doubleValue();
+    }
+
     @Transactional(readOnly = true)
     public StorageUsageResponse getStorageUsage(UUID tenantId) {
         StorageQuota quota = quotaRepository.findByTenantId(tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Storage quota not found for tenant: " + tenantId));
 
-        double rawPct = quota.getMaxStorageBytes() > 0
-                ? ((double) quota.getUsedStorageBytes() / (double) quota.getMaxStorageBytes()) * 100.0
-                : 0.0;
+        double usagePercentage = calculateUsagePercentage(
+                quota.getUsedStorageBytes(), quota.getMaxStorageBytes());
 
-        // Accurate decimal percentage avoiding premature rounding to 0.0%
-        double usagePercentage = Math.round(rawPct * 100.0) / 100.0;
-        if (rawPct > 0.0 && usagePercentage == 0.0) {
-            usagePercentage = Math.round(rawPct * 1000.0) / 1000.0;
-            if (usagePercentage == 0.0) {
-                usagePercentage = 0.01;
-            }
-        }
-
-        // Active non-deleted files belonging to the authenticated tenant
-        long activeFiles = fileRepository.countByTenantIdAndIsDeletedFalse(tenantId);
+        // Active non-deleted and committed files belonging to the authenticated tenant
+        long activeFiles = fileRepository.countByTenantIdAndIsDeletedFalseAndFileStatusIn(
+                tenantId, List.of(FileStatus.AVAILABLE, FileStatus.PROCESSING, FileStatus.COMPLETED));
 
         return StorageUsageResponse.builder()
                 .tenantId(tenantId)
@@ -97,14 +113,31 @@ public class QuotaService {
 
     @Transactional
     public void commitQuota(UUID tenantId, long bytes) {
+        commitQuota(tenantId, bytes, bytes);
+    }
+
+    @Transactional
+    public void commitQuota(UUID tenantId, long reservedBytes, long committedBytes) {
         if (quotaRepository.findByTenantId(tenantId).isEmpty()) {
             Tenant tenant = tenantRepository.findById(tenantId).orElse(null);
             if (tenant != null) {
                 initQuotaForTenant(tenant, tenant.getPlan());
             }
         }
-        quotaRepository.atomicCommitQuota(tenantId, bytes);
-        log.info("Committed {} bytes for tenant {}", bytes, tenantId);
+        quotaRepository.atomicCommitQuota(tenantId, reservedBytes, committedBytes);
+        log.info("Committed {} bytes (released {} reserved) for tenant {}", committedBytes, reservedBytes, tenantId);
+    }
+
+    @Transactional
+    public void restoreUsedStorage(UUID tenantId, long bytes) {
+        if (quotaRepository.findByTenantId(tenantId).isEmpty()) {
+            Tenant tenant = tenantRepository.findById(tenantId).orElse(null);
+            if (tenant != null) {
+                initQuotaForTenant(tenant, tenant.getPlan());
+            }
+        }
+        quotaRepository.atomicRestoreUsedStorage(tenantId, bytes);
+        log.info("Restored {} used bytes for tenant {}", bytes, tenantId);
     }
 
     @Transactional

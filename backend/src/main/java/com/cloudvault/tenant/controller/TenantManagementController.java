@@ -3,9 +3,8 @@ package com.cloudvault.tenant.controller;
 import com.cloudvault.auth.security.CurrentUser;
 import com.cloudvault.auth.security.UserPrincipal;
 import com.cloudvault.common.dto.ApiResponse;
-import com.cloudvault.file.repository.FileRepository;
-import com.cloudvault.quota.entity.StorageQuota;
-import com.cloudvault.quota.repository.StorageQuotaRepository;
+import com.cloudvault.quota.dto.StorageUsageResponse;
+import com.cloudvault.quota.service.QuotaService;
 import com.cloudvault.tenant.dto.SubscriptionResponse;
 import com.cloudvault.tenant.dto.TenantDto;
 import com.cloudvault.tenant.dto.UpdatePlanRequest;
@@ -39,8 +38,7 @@ public class TenantManagementController {
 
     private final UserService userService;
     private final TenantService tenantService;
-    private final StorageQuotaRepository storageQuotaRepository;
-    private final FileRepository fileRepository;
+    private final QuotaService quotaService;
 
     // ============================================================
     // User & Access Management (Admin only)
@@ -107,13 +105,13 @@ public class TenantManagementController {
     @Operation(summary = "Get current organization subscription plan, limits, and usage")
     public ResponseEntity<ApiResponse<SubscriptionResponse>> getSubscription(@CurrentUser UserPrincipal principal) {
         Tenant tenant = tenantService.getTenant(principal.getTenantId());
-        StorageQuota quota = storageQuotaRepository.findByTenantId(principal.getTenantId()).orElse(null);
+        StorageUsageResponse usage = quotaService.getStorageUsage(principal.getTenantId());
 
-        long quotaBytes = quota != null ? quota.getMaxStorageBytes() : tenant.getPlan().getMaxStorageBytes();
-        long usedBytes = quota != null ? quota.getUsedStorageBytes() : 0L;
+        long quotaBytes = usage.getMaxStorageBytes() > 0 ? usage.getMaxStorageBytes() : tenant.getPlan().getMaxStorageBytes();
+        long usedBytes = usage.getUsedStorageBytes();
         long remainingBytes = Math.max(0, quotaBytes - usedBytes);
-        double usagePercent = quotaBytes > 0 ? (double) usedBytes / quotaBytes * 100.0 : 0.0;
-        long fileCount = fileRepository.countByTenantIdAndIsDeletedFalse(principal.getTenantId());
+        double usagePercent = usage.getUsagePercentage();
+        long fileCount = usage.getTotalFiles();
 
         boolean canManage = principal.getRole() == Role.ADMIN;
 
@@ -155,7 +153,7 @@ public class TenantManagementController {
                 .storageQuotaBytes(quotaBytes)
                 .storageUsedBytes(usedBytes)
                 .remainingBytes(remainingBytes)
-                .usagePercent(Math.round(usagePercent * 10.0) / 10.0)
+                .usagePercent(usagePercent)
                 .maxFiles(tenant.getPlan().getMaxFiles())
                 .currentFiles(fileCount)
                 .canManage(canManage)
@@ -173,5 +171,26 @@ public class TenantManagementController {
             @Valid @RequestBody UpdatePlanRequest request) {
         TenantDto updated = tenantService.updatePlan(principal.getTenantId(), request.getPlan());
         return ResponseEntity.ok(ApiResponse.success("Subscription plan updated successfully", updated));
+    }
+
+    @GetMapping("/details")
+    @Operation(summary = "Get current organization details")
+    public ResponseEntity<ApiResponse<TenantDto>> getTenantDetails(@CurrentUser UserPrincipal principal) {
+        TenantDto dto = tenantService.getTenantDto(principal.getTenantId());
+        return ResponseEntity.ok(ApiResponse.success(dto));
+    }
+
+    @PatchMapping("/details")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Update organization company name (Admin only)")
+    public ResponseEntity<ApiResponse<TenantDto>> updateTenantDetails(
+            @CurrentUser UserPrincipal principal,
+            @RequestBody java.util.Map<String, String> body) {
+        String name = body.get("name");
+        if (name == null || name.isBlank()) {
+            throw new com.cloudvault.common.exception.ApiException("Organization name cannot be blank");
+        }
+        TenantDto updated = tenantService.updateTenantName(principal.getTenantId(), name);
+        return ResponseEntity.ok(ApiResponse.success("Organization details updated successfully", updated));
     }
 }

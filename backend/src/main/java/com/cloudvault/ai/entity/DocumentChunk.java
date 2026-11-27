@@ -7,6 +7,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.ColumnTransformer;
 import org.hibernate.annotations.CreationTimestamp;
 
 import java.time.Instant;
@@ -42,8 +43,16 @@ public class DocumentChunk {
     @Builder.Default
     private int tokenCount = 0;
 
-    @Column(name = "embedding_vector", columnDefinition = "TEXT")
-    private String embeddingVector; // Stored vector representation for similarity search
+    /**
+     * Stored in PostgreSQL as native vector(3072).
+     * Written via CAST(? AS vector) and read via CAST(embedding_vector AS text).
+     */
+    @Column(name = "embedding_vector", columnDefinition = "vector(3072)")
+    @ColumnTransformer(
+            write = "CAST(? AS vector)",
+            read = "CAST(embedding_vector AS text)"
+    )
+    private String embeddingVector;
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)

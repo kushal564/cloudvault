@@ -56,7 +56,16 @@ public class TenantService {
 
     @Transactional(readOnly = true)
     public TenantDto getTenantDto(UUID tenantId) {
-        return TenantDto.from(getTenant(tenantId));
+        return toTenantDto(getTenant(tenantId));
+    }
+
+    @Transactional(readOnly = true)
+    public TenantDto toTenantDto(Tenant tenant) {
+        StorageQuota quota = storageQuotaRepository.findByTenantId(tenant.getId()).orElse(null);
+        double pct = quota != null
+                ? quotaService.calculateUsagePercentage(quota.getUsedStorageBytes(), quota.getMaxStorageBytes())
+                : 0.0;
+        return TenantDto.from(tenant, quota, pct);
     }
 
     @Transactional
@@ -71,6 +80,15 @@ public class TenantService {
         quota.setMaxStorageBytes(newPlan.getMaxStorageBytes());
         storageQuotaRepository.save(quota);
 
+        return TenantDto.from(tenant);
+    }
+
+    @Transactional
+    public TenantDto updateTenantName(UUID tenantId, String newName) {
+        Tenant tenant = getTenant(tenantId);
+        tenant.setName(newName.trim());
+        tenant = tenantRepository.save(tenant);
+        log.info("Updated organization name to '{}' for tenant ID: {}", tenant.getName(), tenantId);
         return TenantDto.from(tenant);
     }
 

@@ -110,6 +110,33 @@ public class WebhookService {
                 .toList();
     }
 
+    @Transactional
+    public WebhookDeliveryResponse sendTestPing(UUID tenantId, UUID endpointId) {
+        WebhookEndpoint endpoint = endpointRepository.findByIdAndTenantId(endpointId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Webhook endpoint not found: " + endpointId));
+
+        Map<String, Object> testPayload = new LinkedHashMap<>();
+        testPayload.put("event", "ping.test");
+        testPayload.put("tenantId", tenantId.toString());
+        testPayload.put("timestamp", Instant.now().toString());
+        testPayload.put("message", "CloudVault Webhook Test Ping");
+
+        String payloadJson;
+        try {
+            payloadJson = objectMapper.writeValueAsString(testPayload);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to serialize webhook test payload", e);
+        }
+
+        deliverWithRetry(endpoint, "ping.test", payloadJson, 1);
+
+        return deliveryRepository.findByEndpointIdOrderByCreatedAtDesc(endpointId, PageRequest.of(0, 1))
+                .stream()
+                .findFirst()
+                .map(WebhookDeliveryResponse::from)
+                .orElse(null);
+    }
+
     @Async
     public void dispatchEventAsync(UUID tenantId, String eventType, Map<String, Object> data) {
         List<WebhookEndpoint> endpoints = endpointRepository.findByTenantIdAndIsActiveTrue(tenantId);

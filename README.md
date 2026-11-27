@@ -32,7 +32,7 @@ com.cloudvault
 ├── quota        # Atomic JPQL storage reservation & usage accounting
 ├── webhook      # Event dispatch with HMAC-SHA256 signature & exponential backoff
 ├── lifecycle    # Automated retention policies & soft-delete recycle bin
-├── ai           # Document chunking, cosine similarity vector search, OpenAI RAG assistant
+├── ai           # Document chunking, cosine similarity vector search, Gemini RAG assistant with PGVector
 ├── audit        # Compliance and security audit trail
 ├── common       # Standard ApiResponse wrapper, exceptions, utilities
 └── config       # OpenAPI / Swagger, Security, ThreadPoolTaskExecutor
@@ -100,6 +100,8 @@ cp .env.example .env
 # 2. Build and run the Spring Boot application
 cd backend
 mvn spring-boot:run -Dspring-boot.run.profiles=local
+# Or using Maven wrapper:
+.\mvnw.cmd spring-boot:run -Dspring-boot.run.profiles=local
 ```
 
 Access the services:
@@ -128,6 +130,26 @@ Services exposed:
 - **MinIO S3 Console**: [http://localhost:9001](http://localhost:9001) (`minioadmin` / `minioadmin`)
 - **MinIO S3 API Endpoint**: [http://localhost:9000](http://localhost:9000)
 - **PostgreSQL Database**: `localhost:5432` (`cloudvault` / `cloudvault_secret`)
+
+---
+
+### Option 3: Running the React Frontend
+
+The frontend is a lightweight, pure JavaScript + React (JSX) + plain CSS application built with Vite:
+
+```bash
+# 1. Navigate to the frontend directory
+cd frontend
+
+# 2. Install dependencies (React, React Router DOM, Axios, Vite)
+npm install
+
+# 3. Start the development server (proxies /api to http://localhost:8080)
+npm run dev
+```
+
+Access the frontend application at:
+- **Web App**: [http://localhost:5173](http://localhost:5173)
 
 ---
 
@@ -181,6 +203,8 @@ Execute the test suite using Maven:
 ```bash
 cd backend
 mvn test
+# Or using Maven wrapper:
+.\mvnw.cmd test
 ```
 
 Tests run against an isolated in-memory PostgreSQL-mode H2 database with all Flyway migrations automatically applied.

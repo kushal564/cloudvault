@@ -34,26 +34,40 @@ import java.util.Map;
 @Slf4j
 public class S3StorageService implements StorageService {
 
-    private final StorageProperties properties;
+    private final StorageProperties.S3Properties s3Props;
+    private final long presignedExpirySeconds;
+    private final String engineName;
     private final S3Client s3Client;
     private final S3Presigner s3Presigner;
     private final AwsCredentialsProvider credentialsProvider;
     private final String bucket;
+    private volatile boolean healthy = false;
+    private volatile String lastErrorMessage = null;
 
     public S3StorageService(StorageProperties properties) {
-        this.properties = properties;
-        this.bucket = properties.getS3().getBucket();
+        this(properties.getActiveS3Properties(),
+             properties.getPresignedExpirySeconds(),
+             "minio".equalsIgnoreCase(properties.getProvider()) ? "MinIO (S3-Compatible)" : "AWS S3");
+    }
 
-        StorageProperties.S3Properties s3Props = properties.getS3();
+    public S3StorageService(StorageProperties.S3Properties s3Props, long presignedExpirySeconds, String engineName) {
+        this.s3Props = s3Props;
+        this.presignedExpirySeconds = presignedExpirySeconds > 0 ? presignedExpirySeconds : 900;
+        this.engineName = engineName != null ? engineName : "AWS S3";
+        this.bucket = s3Props.getBucket();
+
+        if (this.bucket == null || this.bucket.isBlank()) {
+            throw new StorageException("S3 bucket name is not configured for provider '" + this.engineName + "'. Please specify a valid bucket name.");
+        }
 
         // 1. Configure Credentials Provider: Use Static if explicit keys configured, otherwise Default Credentials Provider Chain
         if (s3Props.getAccessKey() != null && !s3Props.getAccessKey().isBlank()
                 && s3Props.getSecretKey() != null && !s3Props.getSecretKey().isBlank()) {
-            log.info("Configuring S3 storage using static AWS credentials for access key id: [PROTECTED]");
+            log.info("[STORAGE INIT] Configuring {} using static credentials for access key id: [PROTECTED]", this.engineName);
             this.credentialsProvider = StaticCredentialsProvider.create(
                     AwsBasicCredentials.create(s3Props.getAccessKey().trim(), s3Props.getSecretKey().trim()));
         } else {
-            log.info("Configuring S3 storage using AWS default credentials provider chain (environment/IAM/CLI profile)");
+            log.info("[STORAGE INIT] Configuring {} using AWS default credentials provider chain (IAM / environment / CLI)", this.engineName);
             this.credentialsProvider = DefaultCredentialsProvider.create();
         }
 
@@ -74,15 +88,15 @@ public class S3StorageService implements StorageService {
                 .credentialsProvider(this.credentialsProvider)
                 .serviceConfiguration(s3Config);
 
-        // 2. Custom endpoint only if explicitly provided (e.g., MinIO or LocalStack); absent for AWS S3
+        // 2. Custom endpoint only if explicitly provided (e.g., MinIO or LocalStack); absent for real AWS S3
         if (s3Props.getEndpoint() != null && !s3Props.getEndpoint().isBlank()) {
             try {
                 URI endpointUri = URI.create(s3Props.getEndpoint().trim());
                 clientBuilder.endpointOverride(endpointUri);
                 presignerBuilder.endpointOverride(endpointUri);
-                log.info("S3 custom endpoint override configured: {}", endpointUri);
+                log.info("[STORAGE INIT] {} custom endpoint override: {}", this.engineName, endpointUri);
             } catch (Exception ex) {
-                log.warn("Invalid S3 endpoint URI '{}', using default AWS regional endpoint: {}", s3Props.getEndpoint(), ex.getMessage());
+                log.warn("[STORAGE INIT] Invalid S3 endpoint URI '{}', using default AWS regional endpoint: {}", s3Props.getEndpoint(), ex.getMessage());
             }
         }
 
@@ -119,29 +133,49 @@ public class S3StorageService implements StorageService {
     @PostConstruct
     public void initBucket() {
         try {
+            // Validate credentials resolve
+            try {
+                this.credentialsProvider.resolveCredentials();
+                log.info("[STORAGE INIT] Credentials resolved successfully for {} storage provider", engineName);
+            } catch (Exception credEx) {
+                log.error("[STORAGE INIT] Failed to resolve credentials for {}: {}", engineName, credEx.getMessage());
+                this.healthy = false;
+                this.lastErrorMessage = "Credentials failed to resolve: " + credEx.getMessage();
+                return;
+            }
+
             s3Client.headBucket(HeadBucketRequest.builder().bucket(bucket).build());
-            log.info("S3 Bucket '{}' is ready", bucket);
+            this.healthy = true;
+            this.lastErrorMessage = null;
+            log.info("[STORAGE INIT] {} Bucket '{}' is ready and operational in region {}", engineName, bucket, s3Props.getRegion());
         } catch (NoSuchBucketException e) {
-            log.info("S3 Bucket '{}' does not exist. Creating...", bucket);
+            log.info("[STORAGE INIT] {} Bucket '{}' does not exist. Creating...", engineName, bucket);
             try {
                 s3Client.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
-                log.info("S3 Bucket '{}' created successfully", bucket);
+                this.healthy = true;
+                this.lastErrorMessage = null;
+                log.info("[STORAGE INIT] {} Bucket '{}' created successfully", engineName, bucket);
             } catch (Exception ex) {
-                log.warn("Failed to automatically create S3 bucket '{}': {}", bucket, ex.getMessage());
+                this.healthy = false;
+                this.lastErrorMessage = "Failed to create S3 bucket: " + ex.getMessage();
+                log.error("[STORAGE INIT] Failed to automatically create S3 bucket '{}': {}", bucket, ex.getMessage());
             }
         } catch (Exception e) {
-            log.warn("Unable to verify S3 bucket '{}' on startup (MinIO/S3 might be offline): {}", bucket, e.getMessage());
+            this.healthy = false;
+            this.lastErrorMessage = "Bucket verification failed: " + e.getMessage();
+            log.warn("[STORAGE INIT] Unable to verify {} bucket '{}' on startup: {}", engineName, bucket, e.getMessage());
         }
     }
 
     @Override
     public PresignedUrlResponse generatePresignedUploadUrl(String objectKey, String contentType, long contentLength) {
         try {
-            Duration duration = Duration.ofSeconds(properties.getPresignedExpirySeconds());
+            Duration duration = Duration.ofSeconds(this.presignedExpirySeconds);
+            // Omit contentType from the PutObjectRequest signature to prevent strict header
+            // signing mismatches (e.g. browser charset additions) that trigger S3 403 / CORS failures.
             PutObjectRequest putRequest = PutObjectRequest.builder()
                     .bucket(bucket)
                     .key(objectKey)
-                    .contentType(contentType)
                     .build();
 
             PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder()
@@ -162,10 +196,11 @@ public class S3StorageService implements StorageService {
     }
 
     @Override
-    public PresignedUrlResponse generatePresignedDownloadUrl(String objectKey, String filename, String contentType) {
+    public PresignedUrlResponse generatePresignedDownloadUrl(String objectKey, String filename, String contentType, boolean inline) {
         try {
-            Duration duration = Duration.ofSeconds(properties.getPresignedExpirySeconds());
-            String disposition = "attachment; filename=\"" + (filename != null ? filename : "download") + "\"";
+            Duration duration = Duration.ofSeconds(this.presignedExpirySeconds);
+            String safeFilename = (filename != null ? filename : "download").replace("\"", "");
+            String disposition = (inline ? "inline" : "attachment") + "; filename=\"" + safeFilename + "\"";
 
             GetObjectRequest getRequest = GetObjectRequest.builder()
                     .bucket(bucket)
@@ -213,7 +248,7 @@ public class S3StorageService implements StorageService {
     @Override
     public PresignedUrlResponse generatePresignedPartUploadUrl(String objectKey, String uploadId, int partNumber) {
         try {
-            Duration duration = Duration.ofSeconds(properties.getPresignedExpirySeconds());
+            Duration duration = Duration.ofSeconds(this.presignedExpirySeconds);
             UploadPartRequest partRequest = UploadPartRequest.builder()
                     .bucket(bucket)
                     .key(objectKey)
@@ -344,13 +379,75 @@ public class S3StorageService implements StorageService {
         }
     }
 
+    public List<String> listObjectKeys(String prefix) {
+        try {
+            ListObjectsV2Request request = ListObjectsV2Request.builder()
+                    .bucket(bucket)
+                    .prefix(prefix != null ? prefix : "")
+                    .build();
+            ListObjectsV2Response response = s3Client.listObjectsV2(request);
+            return response.contents().stream()
+                    .map(S3Object::key)
+                    .toList();
+        } catch (Exception e) {
+            throw new StorageException("Failed to list objects in S3: " + e.getMessage(), e);
+        }
+    }
+
+    public boolean objectExists(String objectKey) {
+        try {
+            s3Client.headObject(HeadObjectRequest.builder().bucket(bucket).key(objectKey).build());
+            return true;
+        } catch (NoSuchKeyException e) {
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     @Override
     public boolean isHealthy() {
         try {
             s3Client.headBucket(HeadBucketRequest.builder().bucket(bucket).build());
+            this.healthy = true;
+            this.lastErrorMessage = null;
             return true;
         } catch (Exception e) {
+            this.healthy = false;
+            this.lastErrorMessage = e.getMessage();
             return false;
         }
+    }
+
+    @Override
+    public com.cloudvault.storage.dto.StorageStatusResponse getStorageStatus() {
+        boolean credentialsResolved = false;
+        try {
+            this.credentialsProvider.resolveCredentials();
+            credentialsResolved = true;
+        } catch (Exception e) {
+            // credentials could not be resolved
+        }
+
+        boolean currentHealthy = isHealthy();
+        String statusMsg;
+        if (currentHealthy) {
+            statusMsg = String.format("%s connected to bucket '%s' (%s)", engineName, bucket, s3Props.getRegion());
+        } else if (!credentialsResolved) {
+            statusMsg = String.format("%s credentials not configured or failed to resolve. Please supply valid credentials.", engineName);
+        } else {
+            statusMsg = String.format("%s bucket '%s' unreachable or offline (%s)", engineName, bucket,
+                    lastErrorMessage != null ? lastErrorMessage : "Check bucket permissions and network connectivity");
+        }
+
+        return com.cloudvault.storage.dto.StorageStatusResponse.builder()
+                .provider("s3")
+                .engineName(engineName)
+                .bucket(bucket)
+                .region(s3Props.getRegion())
+                .healthy(currentHealthy)
+                .configured(credentialsResolved)
+                .statusMessage(statusMsg)
+                .build();
     }
 }

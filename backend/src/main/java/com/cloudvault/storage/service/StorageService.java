@@ -12,7 +12,11 @@ public interface StorageService {
 
     PresignedUrlResponse generatePresignedUploadUrl(String objectKey, String contentType, long contentLength);
 
-    PresignedUrlResponse generatePresignedDownloadUrl(String objectKey, String filename, String contentType);
+    default PresignedUrlResponse generatePresignedDownloadUrl(String objectKey, String filename, String contentType) {
+        return generatePresignedDownloadUrl(objectKey, filename, contentType, false);
+    }
+
+    PresignedUrlResponse generatePresignedDownloadUrl(String objectKey, String filename, String contentType, boolean inline);
 
     MultipartUploadInitResponse initiateMultipartUpload(String objectKey, String contentType);
 
@@ -31,4 +35,6 @@ public interface StorageService {
     void putObject(String objectKey, byte[] data, String contentType);
 
     boolean isHealthy();
+
+    com.cloudvault.storage.dto.StorageStatusResponse getStorageStatus();
 }

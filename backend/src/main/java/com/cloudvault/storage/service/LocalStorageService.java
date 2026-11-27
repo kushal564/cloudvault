@@ -52,8 +52,9 @@ public class LocalStorageService implements StorageService {
     }
 
     @Override
-    public PresignedUrlResponse generatePresignedDownloadUrl(String objectKey, String filename, String contentType) {
-        String url = "/api/v1/storage/local-file/download?key=" + objectKey + "&filename=" + (filename != null ? filename : "file");
+    public PresignedUrlResponse generatePresignedDownloadUrl(String objectKey, String filename, String contentType, boolean inline) {
+        String encodedName = java.net.URLEncoder.encode(filename != null ? filename : "file", java.nio.charset.StandardCharsets.UTF_8);
+        String url = "/api/v1/storage/local-file/download?key=" + objectKey + "&filename=" + encodedName + "&inline=" + inline;
         return PresignedUrlResponse.builder()
                 .url(url)
                 .httpMethod("GET")
@@ -196,6 +197,20 @@ public class LocalStorageService implements StorageService {
     @Override
     public boolean isHealthy() {
         return Files.isDirectory(basePath);
+    }
+
+    @Override
+    public com.cloudvault.storage.dto.StorageStatusResponse getStorageStatus() {
+        boolean healthy = isHealthy();
+        return com.cloudvault.storage.dto.StorageStatusResponse.builder()
+                .provider("local")
+                .engineName("Local Filesystem")
+                .bucket(basePath.toString())
+                .region("local")
+                .healthy(healthy)
+                .configured(true)
+                .statusMessage(healthy ? "Local storage online at " + basePath : "Local storage directory unreachable")
+                .build();
     }
 
     private Path resolveObjectPath(String objectKey) {

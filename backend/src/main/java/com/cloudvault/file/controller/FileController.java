@@ -76,6 +76,15 @@ public class FileController {
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
+    @GetMapping("/{id}/preview")
+    @Operation(summary = "Generate short-lived presigned inline preview URL for file")
+    public ResponseEntity<ApiResponse<PresignedUrlResponse>> getPreviewUrl(
+            @CurrentUser UserPrincipal principal,
+            @PathVariable UUID id) {
+        PresignedUrlResponse response = fileService.getPreviewPresignedUrl(principal.getTenantId(), id);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
     @PatchMapping("/{id}")
     @Operation(summary = "Rename file or move to folder")
     public ResponseEntity<ApiResponse<FileResponse>> updateFile(

@@ -8,8 +8,6 @@ import com.cloudvault.auth.security.CurrentUser;
 import com.cloudvault.auth.security.UserPrincipal;
 import com.cloudvault.auth.service.AuthService;
 import com.cloudvault.common.dto.ApiResponse;
-import com.cloudvault.quota.entity.StorageQuota;
-import com.cloudvault.quota.repository.StorageQuotaRepository;
 import com.cloudvault.tenant.service.TenantService;
 import com.cloudvault.user.dto.UserDto;
 import com.cloudvault.user.service.UserService;
@@ -30,7 +28,6 @@ public class AuthController {
     private final AuthService authService;
     private final UserService userService;
     private final TenantService tenantService;
-    private final StorageQuotaRepository storageQuotaRepository;
 
     @PostMapping("/register")
     @Operation(summary = "Register new organization tenant and admin account")
@@ -68,11 +65,10 @@ public class AuthController {
         }
         var user = userService.getUserById(principal.getUserId());
         var tenant = tenantService.getTenant(principal.getTenantId());
-        StorageQuota quota = storageQuotaRepository.findByTenantId(principal.getTenantId()).orElse(null);
 
         AuthResponse authResponse = AuthResponse.builder()
                 .user(UserDto.from(user, principal.getRole(), tenant.getId(), tenant.getName()))
-                .tenant(com.cloudvault.tenant.dto.TenantDto.from(tenant, quota))
+                .tenant(tenantService.toTenantDto(tenant))
                 .build();
         return ResponseEntity.ok(ApiResponse.success(authResponse));
     }

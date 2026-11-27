@@ -74,3 +74,22 @@ Thumbs.db
 *.jar
 *.war
 *.ear
+
+# Local test uploads and sensitive documents
+ID card.jpeg
+ID_card.jpeg
+test-browser-upload.pdf
+
+# Sensitive backups and temporary files
+backup/
+scratch/
+
+# Local test uploads
+ID card.jpeg
+ID_card.jpeg
+test-browser-upload.pdf
+
+# Environment secrets
+.env
+.env.*
+!.env.example

@@ -36,7 +36,7 @@ public interface FileRepository extends JpaRepository<FileRecord, UUID>, JpaSpec
            "AND (:query IS NULL OR LOWER(f.originalFilename) LIKE LOWER(CONCAT('%', :query, '%'))) " +
            "AND (:folderId IS NULL OR f.folder.id = :folderId) " +
            "AND (:contentType IS NULL OR f.contentType LIKE CONCAT('%', :contentType, '%')) " +
-           "AND (:status IS NULL OR f.fileStatus = :status)")
+           "AND ((:status IS NULL AND f.fileStatus IN (com.cloudvault.file.entity.FileStatus.AVAILABLE, com.cloudvault.file.entity.FileStatus.PROCESSING, com.cloudvault.file.entity.FileStatus.COMPLETED)) OR f.fileStatus = :status)")
     Page<FileRecord> searchFiles(
             @Param("tenantId") UUID tenantId,
             @Param("query") String query,
@@ -49,7 +49,7 @@ public interface FileRepository extends JpaRepository<FileRecord, UUID>, JpaSpec
            "AND f.folder IS NULL " +
            "AND (:query IS NULL OR LOWER(f.originalFilename) LIKE LOWER(CONCAT('%', :query, '%'))) " +
            "AND (:contentType IS NULL OR f.contentType LIKE CONCAT('%', :contentType, '%')) " +
-           "AND (:status IS NULL OR f.fileStatus = :status)")
+           "AND ((:status IS NULL AND f.fileStatus IN (com.cloudvault.file.entity.FileStatus.AVAILABLE, com.cloudvault.file.entity.FileStatus.PROCESSING, com.cloudvault.file.entity.FileStatus.COMPLETED)) OR f.fileStatus = :status)")
     Page<FileRecord> searchRootFiles(
             @Param("tenantId") UUID tenantId,
             @Param("query") String query,
@@ -65,8 +65,12 @@ public interface FileRepository extends JpaRepository<FileRecord, UUID>, JpaSpec
            "GROUP BY f.folder.id")
     List<Object[]> getFoldersStatsBatch(@Param("tenantId") UUID tenantId, @Param("folderIds") List<UUID> folderIds);
 
-    @Query("SELECT f FROM FileRecord f WHERE f.tenant.id = :tenantId AND f.isDeleted = false AND f.createdAt >= :since")
+    @Query("SELECT f FROM FileRecord f WHERE f.tenant.id = :tenantId " +
+           "AND f.fileStatus IN (com.cloudvault.file.entity.FileStatus.AVAILABLE, com.cloudvault.file.entity.FileStatus.PROCESSING, com.cloudvault.file.entity.FileStatus.COMPLETED) " +
+           "AND f.createdAt >= :since")
     List<FileRecord> findSuccessfulUploadsSince(@Param("tenantId") UUID tenantId, @Param("since") Instant since);
+
+    List<FileRecord> findByIsDeletedTrue();
 
     @Query("SELECT f FROM FileRecord f WHERE f.isDeleted = true AND f.deletedAt < :cutoff")
     List<FileRecord> findSoftDeletedFilesOlderThan(@Param("cutoff") Instant cutoff);
@@ -75,12 +79,19 @@ public interface FileRepository extends JpaRepository<FileRecord, UUID>, JpaSpec
     List<FileRecord> findFilesEligibleForArchival(@Param("cutoff") Instant cutoff);
 
     @Query("SELECT f.contentType, COUNT(f), SUM(f.fileSize) FROM FileRecord f " +
-           "WHERE f.tenant.id = :tenantId AND f.isDeleted = false GROUP BY f.contentType")
+           "WHERE f.tenant.id = :tenantId AND f.isDeleted = false " +
+           "AND f.fileStatus IN (com.cloudvault.file.entity.FileStatus.AVAILABLE, com.cloudvault.file.entity.FileStatus.PROCESSING, com.cloudvault.file.entity.FileStatus.COMPLETED) " +
+           "GROUP BY f.contentType")
     List<Object[]> getFileStatsByContentType(@Param("tenantId") UUID tenantId);
 
-    List<FileRecord> findTop10ByTenantIdAndIsDeletedFalseOrderByFileSizeDesc(UUID tenantId);
+    @Query("SELECT f FROM FileRecord f WHERE f.tenant.id = :tenantId AND f.isDeleted = false " +
+           "AND f.fileStatus IN (com.cloudvault.file.entity.FileStatus.AVAILABLE, com.cloudvault.file.entity.FileStatus.PROCESSING, com.cloudvault.file.entity.FileStatus.COMPLETED) " +
+           "ORDER BY f.fileSize DESC")
+    List<FileRecord> findTop10ByTenantIdAndIsDeletedFalseOrderByFileSizeDesc(@Param("tenantId") UUID tenantId);
 
     List<FileRecord> findTop10ByTenantIdAndIsDeletedFalseOrderByCreatedAtDesc(UUID tenantId);
 
     long countByTenantIdAndIsDeletedFalse(UUID tenantId);
+
+    long countByTenantIdAndIsDeletedFalseAndFileStatusIn(UUID tenantId, java.util.Collection<FileStatus> statuses);
 }

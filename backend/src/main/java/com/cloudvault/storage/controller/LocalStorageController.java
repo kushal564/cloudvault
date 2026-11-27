@@ -60,17 +60,19 @@ public class LocalStorageController {
     }
 
     @GetMapping("/download")
-    @Operation(summary = "Download file for local storage mode")
+    @Operation(summary = "Download or preview file for local storage mode")
     public ResponseEntity<Resource> downloadFile(
             @RequestParam("key") String key,
-            @RequestParam(value = "filename", required = false) String filename) {
+            @RequestParam(value = "filename", required = false) String filename,
+            @RequestParam(value = "inline", defaultValue = "false") boolean inline) {
         try {
             var metadata = storageService.getObjectMetadata(key);
             InputStream stream = storageService.getObjectInputStream(key);
-            String name = filename != null ? filename : "file";
+            String name = (filename != null ? filename : "file").replace("\"", "");
+            String disposition = (inline ? "inline" : "attachment") + "; filename=\"" + name + "\"";
 
             return ResponseEntity.ok()
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + name + "\"")
+                    .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
                     .contentType(MediaType.parseMediaType(metadata.getContentType()))
                     .contentLength(metadata.getContentLength())
                     .body(new InputStreamResource(stream));

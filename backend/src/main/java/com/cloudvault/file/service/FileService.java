@@ -1,13 +1,16 @@
 package com.cloudvault.file.service;
 
 import com.cloudvault.ai.repository.DocumentChunkRepository;
+import com.cloudvault.analytics.service.StorageActivityService;
 import com.cloudvault.audit.service.AuditService;
+import com.cloudvault.common.exception.ApiException;
 import com.cloudvault.common.exception.ResourceNotFoundException;
 import com.cloudvault.common.util.FileUtils;
 import com.cloudvault.file.dto.FileFilterCriteria;
 import com.cloudvault.file.dto.FileResponse;
 import com.cloudvault.file.dto.UpdateFileRequest;
 import com.cloudvault.file.entity.FileRecord;
+import com.cloudvault.file.entity.FileStatus;
 import com.cloudvault.file.repository.FileRepository;
 import com.cloudvault.folder.entity.Folder;
 import com.cloudvault.folder.repository.FolderRepository;
@@ -45,6 +48,7 @@ public class FileService {
     private final QuotaService quotaService;
     private final WebhookService webhookService;
     private final AuditService auditService;
+    private final StorageActivityService storageActivityService;
 
     @Transactional(readOnly = true)
     public Page<FileResponse> listFiles(UUID tenantId, FileFilterCriteria criteria) {
@@ -83,9 +87,11 @@ public class FileService {
                 predicates.add(cb.like(root.get("contentType"), "%" + trimmedContentType + "%"));
             }
 
-            // 6. File status filter
+            // 6. File status filter: default to only successfully committed files
             if (criteria.getStatus() != null) {
                 predicates.add(cb.equal(root.get("fileStatus"), criteria.getStatus()));
+            } else {
+                predicates.add(root.get("fileStatus").in(FileStatus.AVAILABLE, FileStatus.PROCESSING, FileStatus.COMPLETED));
             }
 
             return cb.and(predicates.toArray(new Predicate[0]));
@@ -123,8 +129,7 @@ public class FileService {
 
     @Transactional
     public PresignedUrlResponse getDownloadPresignedUrl(UUID tenantId, UUID fileId) {
-        FileRecord file = fileRepository.findByIdAndTenantIdAndIsDeletedFalse(fileId, tenantId)
-                .orElseThrow(() -> new ResourceNotFoundException("File not found: " + fileId));
+        FileRecord file = findAccessibleFile(tenantId, fileId);
 
         quotaService.incrementDownloads(tenantId);
 
@@ -132,7 +137,29 @@ public class FileService {
                 file.getId().toString(), "Generated download link for " + file.getOriginalFilename(), null);
 
         return storageService.generatePresignedDownloadUrl(
-                file.getObjectKey(), file.getOriginalFilename(), file.getContentType());
+                file.getObjectKey(), file.getOriginalFilename(), file.getContentType(), false);
+    }
+
+    @Transactional
+    public PresignedUrlResponse getPreviewPresignedUrl(UUID tenantId, UUID fileId) {
+        FileRecord file = findAccessibleFile(tenantId, fileId);
+
+        auditService.recordLog(file.getTenant(), file.getOwner(), "PREVIEW_FILE", "FILE",
+                file.getId().toString(), "Generated inline preview link for " + file.getOriginalFilename(), null);
+
+        return storageService.generatePresignedDownloadUrl(
+                file.getObjectKey(), file.getOriginalFilename(), file.getContentType(), true);
+    }
+
+    private FileRecord findAccessibleFile(UUID tenantId, UUID fileId) {
+        FileRecord file = fileRepository.findByIdAndTenantIdAndIsDeletedFalse(fileId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("File not found: " + fileId));
+        if (file.getFileStatus() != FileStatus.AVAILABLE
+                && file.getFileStatus() != FileStatus.PROCESSING
+                && file.getFileStatus() != FileStatus.COMPLETED) {
+            throw new ApiException("File object is unavailable (status: " + file.getFileStatus() + ")");
+        }
+        return file;
     }
 
     @Transactional
@@ -160,12 +187,16 @@ public class FileService {
         FileRecord file = fileRepository.findByIdAndTenantIdAndIsDeletedFalse(fileId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("File not found: " + fileId));
 
+        Instant deletedAt = Instant.now();
         file.setDeleted(true);
-        file.setDeletedAt(Instant.now());
+        file.setDeletedAt(deletedAt);
         fileRepository.save(file);
 
         // Deduct active storage quota upon moving to trash
         quotaService.releaseUsedStorage(tenantId, file.getFileSize());
+
+        // Record persistent deletion telemetry event independently of active file records
+        storageActivityService.recordSoftDelete(file.getTenant(), file.getId(), file.getFileSize(), deletedAt);
 
         webhookService.dispatchEventAsync(tenantId, "file.deleted", Map.of(
                 "fileId", file.getId().toString(),
@@ -191,8 +222,8 @@ public class FileService {
         file.setDeletedAt(null);
         fileRepository.save(file);
 
-        // Re-commit storage quota upon restoring from trash
-        quotaService.commitQuota(tenantId, file.getFileSize());
+        // Re-commit active used storage quota upon restoring from trash without inflating upload count
+        quotaService.restoreUsedStorage(tenantId, file.getFileSize());
 
         auditService.recordLog(file.getTenant(), file.getOwner(), "RESTORE_FILE", "FILE",
                 file.getId().toString(), "Restored from trash: " + file.getOriginalFilename(), null);
@@ -205,19 +236,26 @@ public class FileService {
         FileRecord file = fileRepository.findByIdAndTenantId(fileId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("File not found: " + fileId));
 
+        boolean wasAlreadySoftDeleted = file.isDeleted();
+
         try {
             storageService.deleteObject(file.getObjectKey());
         } catch (Exception e) {
             log.warn("Could not delete file from storage during permanent purge: {}", e.getMessage());
         }
 
-        // Only release storage if not previously released during soft-delete
-        if (!file.isDeleted()) {
+        // Only release storage and record a deletion event if not previously soft-deleted
+        if (!wasAlreadySoftDeleted) {
             quotaService.releaseUsedStorage(tenantId, file.getFileSize());
+            storageActivityService.recordDirectPermanentDelete(
+                    file.getTenant(), file.getId(), file.getFileSize(), Instant.now());
         }
 
         // Delete related AI chunks
         chunkRepository.deleteByFileId(fileId);
+
+        auditService.recordLog(file.getTenant(), file.getOwner(), "PURGE_FILE", "FILE",
+                file.getId().toString(), "Permanently purged " + file.getOriginalFilename(), null);
 
         fileRepository.delete(file);
         log.info("Permanently purged file: {} for tenant: {}", fileId, tenantId);

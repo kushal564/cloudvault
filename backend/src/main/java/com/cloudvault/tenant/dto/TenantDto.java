@@ -23,20 +23,17 @@ public class TenantDto {
     private Instant createdAt;
     private long storageQuotaBytes;
     private long storageUsedBytes;
+    private double usagePercentage;
 
     public static TenantDto from(Tenant tenant) {
-        return TenantDto.builder()
-                .id(tenant.getId())
-                .name(tenant.getName())
-                .slug(tenant.getSlug())
-                .plan(tenant.getPlan())
-                .createdAt(tenant.getCreatedAt())
-                .storageQuotaBytes(0L)
-                .storageUsedBytes(0L)
-                .build();
+        return from(tenant, null, 0.0);
     }
 
     public static TenantDto from(Tenant tenant, StorageQuota quota) {
+        return from(tenant, quota, 0.0);
+    }
+
+    public static TenantDto from(Tenant tenant, StorageQuota quota, double usagePercentage) {
         return TenantDto.builder()
                 .id(tenant.getId())
                 .name(tenant.getName())
@@ -45,6 +42,7 @@ public class TenantDto {
                 .createdAt(tenant.getCreatedAt())
                 .storageQuotaBytes(quota != null ? quota.getMaxStorageBytes() : 0L)
                 .storageUsedBytes(quota != null ? quota.getUsedStorageBytes() : 0L)
+                .usagePercentage(usagePercentage)
                 .build();
     }
 }

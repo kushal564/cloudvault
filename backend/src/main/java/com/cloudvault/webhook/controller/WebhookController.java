@@ -66,6 +66,15 @@ public class WebhookController {
         return ResponseEntity.ok(ApiResponse.success(PageResponse.from(deliveries)));
     }
 
+    @PostMapping("/{id}/test")
+    @Operation(summary = "Send a test ping webhook event")
+    public ResponseEntity<ApiResponse<WebhookDeliveryResponse>> sendTestPing(
+            @CurrentUser UserPrincipal principal,
+            @PathVariable UUID id) {
+        WebhookDeliveryResponse response = webhookService.sendTestPing(principal.getTenantId(), id);
+        return ResponseEntity.ok(ApiResponse.success("Test ping dispatched", response));
+    }
+
     @GetMapping("/recent-deliveries")
     @Operation(summary = "Get recent webhook deliveries across all tenant endpoints")
     public ResponseEntity<ApiResponse<List<WebhookDeliveryResponse>>> getRecentDeliveries(
