@@ -68,7 +68,7 @@ jobs:
 
       - name: Upload deployment bundle to S3
         run: |
-          VERSION_LABEL="cloudvault-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          VERSION_LABEL="cloudvault-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_SHA::7}"
           S3_KEY="deployments/${VERSION_LABEL}.zip"
 
           echo "VERSION_LABEL=${VERSION_LABEL}" >> "$GITHUB_ENV"
