@@ -1,0 +1,99 @@
+
+name: CloudVault Backend CI/CD
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/deploy-backend.yml"
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: cloudvault-production
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    name: Build and Deploy to AWS
+    runs-on: ubuntu-latest
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+      EB_APPLICATION: CloudVault
+      EB_ENVIRONMENT: CloudVault-backend-prod
+      EB_BUCKET: elasticbeanstalk-ap-south-1-212598082033
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Build Spring Boot application
+        working-directory: backend
+        run: |
+          chmod +x ./mvnw
+          ./mvnw -B clean package -DskipTests
+
+      - name: Prepare Elastic Beanstalk bundle
+        working-directory: backend
+        run: |
+          mkdir -p deployment
+
+          cp target/cloudvault-backend-1.0.0-SNAPSHOT.jar deployment/
+          cp Procfile deployment/
+
+          cd deployment
+          zip -r ../cloudvault-eb.zip .
+
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Upload deployment bundle to S3
+        run: |
+          VERSION_LABEL="cloudvault-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          S3_KEY="deployments/${VERSION_LABEL}.zip"
+
+          echo "VERSION_LABEL=${VERSION_LABEL}" >> "$GITHUB_ENV"
+          echo "S3_KEY=${S3_KEY}" >> "$GITHUB_ENV"
+
+          aws s3 cp backend/cloudvault-eb.zip \
+            "s3://${EB_BUCKET}/${S3_KEY}"
+
+      - name: Create Elastic Beanstalk application version
+        run: |
+          aws elasticbeanstalk create-application-version \
+            --application-name "$EB_APPLICATION" \
+            --version-label "$VERSION_LABEL" \
+            --source-bundle S3Bucket="$EB_BUCKET",S3Key="$S3_KEY"
+
+      - name: Deploy to Elastic Beanstalk
+        run: |
+          aws elasticbeanstalk update-environment \
+            --application-name "$EB_APPLICATION" \
+            --environment-name "$EB_ENVIRONMENT" \
+            --version-label "$VERSION_LABEL"
+
+      - name: Wait for deployment to complete
+        run: |
+          aws elasticbeanstalk wait environment-updated \
+            --environment-name "$EB_ENVIRONMENT"
+
+          echo "CloudVault deployment completed successfully!"
